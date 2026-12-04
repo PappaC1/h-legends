@@ -1,4 +1,4 @@
 
-streamlit request 
+streamlit 
 beautifulsoup4
 pandas lxml
