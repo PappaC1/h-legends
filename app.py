@@ -1,4 +1,3 @@
-
 import re
 import pandas as pd
 import requests
@@ -31,8 +30,14 @@ def parse_lengths_behind(lb_str: str) -> float:
 
 @st.cache_data(ttl=3600)
 def scrape_hkjc_race(race_date: str, race_no: int) -> pd.DataFrame:
-    base_url = "https://hkjc.com"
-    sec_url = f"{base_url}DisplaySectionalTime.aspx?RaceDate={race_date}&RaceNo={race_no}"
+    base_url = "/".join([
+        "https://hkjc.com",
+        "racing",
+        "information",
+        "English",
+        "Racing",
+    ])
+    sec_url = f"{base_url}/DisplaySectionalTime.aspx?RaceDate={race_date}&RaceNo={race_no}"
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
     response = requests.get(sec_url, headers=headers, timeout=15)
@@ -80,7 +85,7 @@ def scrape_hkjc_race(race_date: str, race_no: int) -> pd.DataFrame:
         return df
 
     for venue in ["HV", "ST"]:
-        res_url = f"{base_url}LocalResults.aspx?RaceDate={race_date}&Racecourse={venue}&RaceNo={race_no}"
+        res_url = f"{base_url}/LocalResults.aspx?RaceDate={race_date}&Racecourse={venue}&RaceNo={race_no}"
         res_resp = requests.get(res_url, headers=headers, timeout=15)
         res_soup = BeautifulSoup(res_resp.text, "lxml")
         res_table = res_soup.find("table", class_="f_tac table_bd draggable")
@@ -126,3 +131,4 @@ if fetch_btn:
                 st.dataframe(result_df, use_container_width=True, hide_index=True)
         except Exception as e:
             st.error(f"Error fetching data: {e}")
+
