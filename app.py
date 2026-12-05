@@ -132,29 +132,24 @@ def scrape_hkjc_race(race_date: str, race_no: int) -> pd.DataFrame:
     return df.sort_values(by="Strong_Finish_Score", ascending=False)
 
 
-# --- Streamlit Sidebar Controls ---
-with st.sidebar:
-    st.header("Race Selection")
+
+# --- Mobile-Friendly Main Screen Controls ---
+col1, col2 = st.columns([2, 1])
+with col1:
     date_input = st.text_input("Race Date (DD/MM/YYYY)", value="02/12/2026")
-    race_number = st.number_input(
-        "Race Number", min_value=1, max_value=11, value=1
-    )
-    fetch_btn = st.button("Pull Sectional Data")
+with col2:
+    race_number = st.number_input("Race No", min_value=1, max_value=11, value=1)
+
+fetch_btn = st.button("🚀 Pull Sectional Data", type="primary", use_container_width=True)
 
 if fetch_btn:
     with st.spinner("Scraping HKJC sectionals and beaten lengths..."):
         try:
             result_df = scrape_hkjc_race(date_input, race_number)
             if result_df.empty:
-                st.warning(
-                    "No sectional data found. Check that the date had a HKJC"
-                    " meeting."
-                )
+                st.warning("No sectional data found. Check that the date had a completed HKJC meeting.")
             else:
-                st.subheader(
-                    f"Race {race_number} ({date_input}) – Ranked by Strong"
-                    " Finish Score"
-                )
-                st.dataframe(result_df, use_container_width=True)
+                st.subheader(f"Race {race_number} ({date_input}) – Strong Finish Rankings")
+                st.dataframe(result_df, use_container_width=True, hide_index=True)
         except Exception as e:
             st.error(f"Error fetching data: {e}")
