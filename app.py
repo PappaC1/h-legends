@@ -1,178 +1,136 @@
-import re
 import pandas as pd
-import requests
-from bs4 import BeautifulSoup
 import streamlit as st
+from parser import (
+    aggregate_sectional_history,
+    compute_scores,
+    parse_all_sectionals_multi_meeting,
+    parse_single_racecard,
+    split_card_races,
+)
 
-st.set_page_config(page_title="HKJC Strong Finish Analyzer", layout="wide")
-st.title("🏇 HKJC Strong Finish & Sectional Analyzer")
+st.set_page_config(page_title="HKJC Strong Finish & Card Analyzer", layout="wide")
+st.title("HKJC Strong Finish & Card Analyzer")
+st.caption("Cumulative multi-meeting sectional & racecard analyzer for HKJC.")
 
+# --- Sidebar Controls ---
+st.sidebar.header("Scoring Weights")
+weights = {
+    "close": st.sidebar.slider("Strong Finish (Avg 400m & 200m)", 0.0, 5.0, 3.0, 0.1),
+    "gain": st.sidebar.slider("Positions Gained in Straight", 0.0, 5.0, 1.8, 0.1),
+    "form": st.sidebar.slider("Recent Form & Rtg Momentum", 0.0, 5.0, 1.2, 0.1),
+    "draw": st.sidebar.slider("Draw & Weight Advantage", 0.0, 3.0, 0.8, 0.1),
+}
 
-def parse_lengths_behind(lb_str: str) -> float:
-    lb_str = str(lb_str).strip().upper()
-    if lb_str in ["-", "", "NAN", "NONE"]:
-        return 0.0
-    special = {"NOSE": 0.05, "N": 0.05, "SH": 0.1, "HD": 0.2, "NK": 0.3}
-    if lb_str in special:
-        return special[lb_str]
-    total = 0.0
-    for part in lb_str.split("-"):
-        if "/" in part:
-            num, den = part.split("/")
-            total += float(num) / float(den)
-        else:
-            try:
-                total += float(part)
-            except ValueError:
-                pass
-    return round(total, 2)
+st.sidebar.header("History & Display")
+max_sec_runs = st.sidebar.slider("Max Past Sectional Runs to Average", 1, 5, 3, 1)
+expand_all = st.sidebar.checkbox("Expand All Races by Default", value=True)
+only_alerts = st.sidebar.checkbox("Show Only Alert Runners in Summary", value=False)
 
+# --- Two-Tab Input ---
+tab_card, tab_sec = st.tabs(["1. Paste Race Card(s)", "2. Paste Multi-Meeting Sectionals"])
 
-def extract_rows_from_soup(soup: BeautifulSoup) -> pd.DataFrame:
-    rows = []
-    for table in soup.find_all("table"):
-        for tr in table.find_all("tr"):
-            cols = [td.get_text(" ", strip=True) for td in tr.find_all("td")]
-            if len(cols) < 5:
-                continue
-            if not re.match(r"^\d{1,2}$", cols[0]) or not re.match(r"^\d{1,2}$", cols[1]):
-                continue
+with tab_card:
+    raw_card = st.text_area(
+        "Paste upcoming HKJC Race Card(s)",
+        height=200,
+        placeholder="Paste Race 1, Race 2, ... or 'All Races' from HKJC Race Card here...",
+    )
 
-            finishing_pos = cols[0]
-            horse_no = cols[1]
-            horse_name = re.sub(r"\s*\([A-Z0-9]+\)", "", cols[2]).strip()
+with tab_sec:
+    raw_sec = st.text_area(
+        "Paste 1 or multiple past HKJC Sectional Time meetings (one below the other)",
+        height=200,
+        placeholder="Paste Meeting 1 Sectionals, then paste Meeting 2 & Meeting 3 Sectionals right underneath...",
+    )
 
-            splits = []
-            for cell in cols[3:-1]:
-                matches = re.findall(r"\b\d{2}\.\d{2}\b", cell)
-                if matches:
-                    splits.append(float(matches[-1]))
+card_races = split_card_races(raw_card)
+df_sec_raw, meeting_cnt = parse_all_sectionals_multi_meeting(raw_sec)
+df_sec_agg = aggregate_sectional_history(df_sec_raw, max_runs=max_sec_runs)
 
-            if len(splits) >= 2:
-                rows.append({
-                    "Pos": finishing_pos,
-                    "No": horse_no,
-                    "Horse": horse_name,
-                    "Last_400m": round(splits[-2] + splits[-1], 2),
-                    "Last_200m": splits[-1],
-                    "Final_Time": cols[-1],
-                })
-    return pd.DataFrame(rows)
+if not card_races and df_sec_raw.empty:
+    st.info("Paste upcoming **Race Card(s)** in Tab 1 and/or **1–5 past Sectional Meetings** in Tab 2.")
+else:
+    status_parts = []
+    if card_races:
+        status_parts.append(f"Card Races: {len(card_races)} ({', '.join(f'R{n}' for n in sorted(card_races))})")
+    if not df_sec_raw.empty:
+        status_parts.append(
+            f"Meetings: {meeting_cnt} | Total Runs: {len(df_sec_raw)} | Unique Horses: {len(df_sec_agg)}"
+        )
+    st.success(" | ".join(status_parts))
 
+    summary_rows = []
+    race_results = {}
 
-def score_hkjc_df(df: pd.DataFrame) -> pd.DataFrame:
-    if df.empty:
-        return df
-    avg_400m = df["Last_400m"].mean()
-    avg_200m = df["Last_200m"].mean()
-    df["400m_Diff"] = (avg_400m - df["Last_400m"]).round(2)
-    df["200m_Diff"] = (avg_200m - df["Last_200m"]).round(2)
-    df["Strong_Finish_Score"] = (
-        (df["400m_Diff"] * 1.5)
-        + (df["200m_Diff"] * 2.0)
-        - (df.get("Lengths_Behind", 0) * 0.15)
-    ).round(2)
-    return df.sort_values(by="Strong_Finish_Score", ascending=False)
+    if card_races:
+        for r_num, (card_title, card_chunk) in sorted(card_races.items()):
+            df_c = parse_single_racecard(card_chunk)
+            if not df_c.empty:
+                race_results[r_num] = (card_title, compute_scores(df_c, df_sec_agg, weights))
+    elif not df_sec_agg.empty:
+        race_results[1] = ("Cumulative Sectional Leaderboard (All Pasted Meetings)", compute_scores(pd.DataFrame(), df_sec_agg, weights))
 
-
-@st.cache_data(ttl=3600)
-def scrape_hkjc_race(race_date: str, venue: str, race_no: int) -> pd.DataFrame:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
-    }
-    candidate_urls = [
-        f"https://hkjc.com{race_date}&RaceNo={race_no}",
-        f"https://racing.hkjc.com/en-us/local/information/archive/displaysectionaltime?racedate={race_date}&RaceNo={race_no}",
-        f"https://hkjc.com{race_date}&Racecourse={venue}&RaceNo={race_no}",
-    ]
-
-    df = pd.DataFrame()
-    for url in candidate_urls:
-        try:
-            resp = requests.get(url, headers=headers, timeout=15)
-            if resp.status_code == 200:
-                soup = BeautifulSoup(resp.text, "lxml")
-                df = extract_rows_from_soup(soup)
-                if not df.empty:
-                    break
-        except Exception:
+    for r_num, (title, ranked) in race_results.items():
+        if ranked.empty:
             continue
-
-    if df.empty:
-        return df
-
-    # Fetch beaten lengths from local results
-    res_urls = [
-        f"https://hkjc.com{race_date}&Racecourse={venue}&RaceNo={race_no}",
-        f"https://hkjc.com{race_date}&Racecourse={venue}&RaceNo={race_no}",
-    ]
-    for r_url in res_urls:
-        try:
-            r_resp = requests.get(r_url, headers=headers, timeout=15)
-            if r_resp.status_code == 200:
-                r_soup = BeautifulSoup(r_resp.text, "lxml")
-                lb_map = {}
-                for tr in r_soup.find_all("tr"):
-                    tds = [td.get_text(strip=True) for td in tr.find_all("td")]
-                    if len(tds) >= 9 and re.match(r"^\d{1,2}$", tds[0]) and re.match(r"^\d{1,2}$", tds[1]):
-                        lb_map[tds[1]] = parse_lengths_behind(tds[8])
-                if lb_map:
-                    df["Lengths_Behind"] = df["No"].map(lb_map).fillna(0.0)
-                    break
-        except Exception:
-            continue
-
-    return score_hkjc_df(df)
-
-
-def parse_pasted_hkjc(raw_text: str) -> pd.DataFrame:
-    rows = []
-    for line in raw_text.splitlines():
-        line = line.strip()
-        m = re.match(r"^(\d{1,2})\s+(\d{1,2})\s+([A-Z][A-Z\s\'\-]+?)\s*\([A-Z0-9]+\)\s+(.+)$", line)
-        if m:
-            pos, h_no, h_name, rest = m.group(1), m.group(2), m.group(3).strip(), m.group(4)
-            splits = [float(x) for x in re.findall(r"\b\d{2}\.\d{2}\b", rest)]
-            time_m = re.search(r"\b\d:\d{2}\.\d{2}\b", rest)
-            if len(splits) >= 2:
-                rows.append({
-                    "Pos": pos,
-                    "No": h_no,
-                    "Horse": h_name,
-                    "Last_400m": round(splits[-2] + splits[-1], 2),
-                    "Last_200m": splits[-1],
-                    "Final_Time": time_m.group(0) if time_m else "",
+        top = ranked.iloc[0]
+        summary_rows.append({
+            "Race": f"R{r_num}",
+            "Tag": "🏆 #1 Top Pick",
+            "No": int(top["No"]) if pd.notna(top.get("No")) else None,
+            "Horse": top["Horse"],
+            "Runs": int(top["Sec_Runs"]) if pd.notna(top.get("Sec_Runs")) else 0,
+            "Avg_400m": top.get("Avg_400m"),
+            "Avg_200m": top.get("Avg_200m"),
+            "Power_Score": top["Power_Score"],
+            "Alert": top["Alert"],
+        })
+        for _, r in ranked.iloc[1:].iterrows():
+            if r["Alert"] != "-":
+                summary_rows.append({
+                    "Race": f"R{r_num}",
+                    "Tag": "⚡ Alert Runner",
+                    "No": int(r["No"]) if pd.notna(r.get("No")) else None,
+                    "Horse": r["Horse"],
+                    "Runs": int(r["Sec_Runs"]) if pd.notna(r.get("Sec_Runs")) else 0,
+                    "Avg_400m": r.get("Avg_400m"),
+                    "Avg_200m": r.get("Avg_200m"),
+                    "Power_Score": r["Power_Score"],
+                    "Alert": r["Alert"],
                 })
-    return score_hkjc_df(pd.DataFrame(rows))
 
+    if summary_rows:
+        st.subheader("Meeting Quick Sheet (Top Picks & Closing Alerts)")
+        df_summary = pd.DataFrame(summary_rows)
+        if only_alerts:
+            df_summary = df_summary[df_summary["Alert"] != "-"]
+        st.dataframe(df_summary.reset_index(drop=True), use_container_width=True)
 
-tab1, tab2 = st.tabs(["🌐 Auto Fetch HKJC", "📋 Paste HKJC Sectionals"])
+    for r_num, (title, ranked) in race_results.items():
+        with st.expander(f"{title} ({len(ranked)} runners)", expanded=expand_all):
+            top3 = ranked.head(3)
+            cols = st.columns(min(3, len(top3)))
+            for i, (_, r) in enumerate(top3.iterrows()):
+                with cols[i]:
+                    no_lbl = int(r["No"]) if pd.notna(r.get("No")) else "?"
+                    f400 = f"{r['Avg_400m']:.2f}s" if pd.notna(r.get("Avg_400m")) else "N/A"
+                    f200 = f"{r['Avg_200m']:.2f}s" if pd.notna(r.get("Avg_200m")) else "N/A"
+                    runs_lbl = f" ({int(r['Sec_Runs'])}x)" if pd.notna(r.get("Sec_Runs")) else ""
+                    st.metric(
+                        label=f"#{i+1}: {no_lbl}. {r['Horse']}{runs_lbl}",
+                        value=f"{r['Power_Score']} pts",
+                        delta=f"Avg 400m: {f400} | 200m: {f200}",
+                    )
 
-with tab1:
-    col1, col2, col3 = st.columns([2, 1, 1])
-    with col1:
-        date_input = st.text_input("Race Date (DD/MM/YYYY)", value="02/12/2026")
-    with col2:
-        venue_input = st.selectbox("Track", options=["HV", "ST"], index=0)
-    with col3:
-        race_number = st.number_input("Race", min_value=1, max_value=11, value=3)
+            preferred_cols = [
+                "No", "Horse", "Draw", "Wt", "Jockey", "Trainer",
+                "Sec_Runs", "Last_Meeting", "Last_Fin", "Pos_Gained",
+                "Avg_400m", "Best_400m", "Avg_200m", "Strong_Finish_Idx",
+                "Form_Idx", "Power_Score", "Alert",
+            ]
+            show_cols = [c for c in preferred_cols if c in ranked.columns]
+            st.dataframe(ranked[show_cols].reset_index(drop=True), use_container_width=True)
 
-    if st.button("🚀 Pull Sectional Data", type="primary", use_container_width=True):
-        with st.spinner("Fetching HKJC sectionals..."):
-            result_df = scrape_hkjc_race(date_input, venue_input, race_number)
-            if result_df.empty:
-                st.warning("HKJC did not return tabular sectionals for that URL (their server may block cloud scrapers or use dynamic JS). Use the 'Paste HKJC Sectionals' tab next to it!")
-            else:
-                st.subheader(f"{venue_input} Race {race_number} ({date_input}) – Strong Finish Rankings")
-                st.dataframe(result_df, use_container_width=True, hide_index=True)
-
-with tab2:
-    st.markdown("Open HKJC **Sectional Time & Position** on your phone -> **Select All & Copy** -> Paste below:")
-    hk_paste = st.text_area("Paste HKJC Sectional Table here:", height=180)
-    if st.button("⚡ Analyze Pasted Sectionals", type="primary", use_container_width=True):
-        df_pasted = parse_pasted_hkjc(hk_paste)
-        if df_pasted.empty:
-            st.warning("No sectional rows detected. Make sure you copied from HKJC's Sectional Time table.")
-        else:
-            st.dataframe(df_pasted, use_container_width=True, hide_index=True)
+    if not df_sec_raw.empty:
+        with st.expander(f"Raw Sectional History Pool ({len(df_sec_raw)} runs across {meeting_cnt} meeting(s))", expanded=False):
+            st.dataframe(df_sec_raw.reset_index(drop=True), use_container_width=True)
